@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-9cx7Ka0PUIdAmna358Vj1M+y98gcIp8oUTn+X/PSPW0=' https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0; script-src-attr 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src https://kjpeukknffzwkgwdacbu.supabase.co wss://kjpeukknffzwkgwdacbu.supabase.co; base-uri 'none'; object-src 'none'; form-action 'none'; frame-src 'none'; worker-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-1g9KAVfTagVDothO932XPerFNiStY7ikxclKL9YKM9s=' https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0; script-src-attr 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src https://kjpeukknffzwkgwdacbu.supabase.co wss://kjpeukknffzwkgwdacbu.supabase.co; base-uri 'none'; object-src 'none'; form-action 'none'; frame-src 'none'; worker-src 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="application-name" content="Seven Order">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -3780,12 +3780,10 @@ button:disabled{opacity:.42;cursor:not-allowed!important}
     <button class="login-portal-back" type="button" onclick="returnToPublicPortal()"><i class="ti ti-arrow-left"></i> Retour à l’accueil</button>
     <div id="login-identification">
     <div class="login-form-title">CONNEXION</div>
-    <div class="login-form-sub">Saisis ton prénom et ton code pour ouvrir la tablette.</div>
+    <div class="login-form-sub">Choisis ton profil pour ouvrir la tablette.</div>
 
-    <div class="form-group">
-      <label class="form-label" for="login-name">Prénom</label>
-      <input class="form-input" type="text" id="login-name" autocomplete="username" maxlength="64" placeholder="Ton prénom" onkeydown="if(event.key==='Enter') doLogin()">
-    </div>
+    <div class="form-label">Choisir un membre</div>
+    <div class="login-user-select" id="login-user-select"></div><div class="retry-line"><button type="button" class="retry-link" onclick="refreshRemoteData(false,true)">Actualiser les profils</button></div>
 
     <div id="login-error" class="login-error"><i class="ti ti-alert-circle"></i> Mauvais mot de passe, essaie encore.</div>
 
@@ -4688,7 +4686,7 @@ function connectUpdates(){
     if(!window.supabase?.createClient)return;
     const client=window.supabase.createClient(server,SUPABASE_ANON_KEY,{auth:{persistSession:false,autoRefreshToken:false,detectSessionInUrl:false}});
     client.channel('seven-order-revisions').on('postgres_changes',{event:'UPDATE',schema:'public',table:'seven_signal'},payload=>{
-      if(token&&Number(payload.new.version)>version)refreshRemoteData(true);
+      if(Number(payload.new.version)>(token?version:rosterVersion))refreshRemoteData(true);
     }).subscribe(status=>{if(status==='SUBSCRIBED')refreshRemoteData(true)});
   }
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',listen,{once:true});else listen();
@@ -4797,8 +4795,8 @@ function syncCashLines(normalize = true) {
   data.cashBalance = Object.values(data.cashByLocation || {})
     .reduce((sum, value) => sum + Number(value || 0), 0);
 }
-let data=blankData(),version=-1,token='',refreshing=false,writing=false,authenticating=false;
-let pendingMemberSetup=null,pendingMemberAccessId=null;
+let data=blankData(),version=-1,rosterVersion=-1,token='',refreshing=false,writing=false,authenticating=false;
+let selectedUserId=null,pendingMemberSetup=null,pendingMemberAccessId=null;
 let lastSeen=Date.now(), syncAgain=false,sessionGeneration=0;
 const $=id=>document.getElementById(id);
 const readField=id=>$(id).value.trim();
@@ -4859,15 +4857,19 @@ function applyState(res){
 }
 async function refreshRemoteData(silent=false,force=false){
   if(document.hidden||pendingMemberSetup||authenticating)return;
-  if(!token)return;
+  if(!token&&!document.body.classList.contains('login-revealed'))return;
   if(writing||refreshing){syncAgain=true;return}
   const generation=sessionGeneration;
   refreshing=true;
   try {
-    const res=await request({cmd:'read',token,version:force?-1:version,renew:document.hasFocus()});
+    const res=await request({cmd:token?'read':'roster',token,version:force?-1:token?version:rosterVersion,renew:document.hasFocus()});
     if(generation!==sessionGeneration||writing||authenticating)return;
     if(res.same){if(token&&interfaceNeedsRefresh)render(false);return}
-    applyState(res);
+    if(token) applyState(res);
+    else{
+      data={...blankData(),labels:res.labels,users:res.users};rosterVersion=res.version;
+      buildLoginPage();
+    }
   } catch(e){
     if(generation!==sessionGeneration)return;
     if(e.code==='session')doLogout('removed');
@@ -4900,6 +4902,18 @@ async function commit(cmd,p={},message='',modal='',expected=version,requestId=cr
     if(syncAgain){syncAgain=false;queueMicrotask(()=>refreshRemoteData(true,true))}
   }
 }
+function buildLoginPage(){
+  if(!member(selectedUserId)?.active)selectedUserId=null;
+  const list=data.users.filter(u=>u.active);
+  $('login-user-select').innerHTML=list.map(u=>`<button type="button" class="user-card ${sameId(u.id,selectedUserId)?'selected':''}" id="ucard-${u.id}" onclick="selectUser(${u.id})">
+  <span class="av ${avatarClass(u.role)}">${escapeHtml(u.firstname.charAt(0).toUpperCase())}</span><span><span class="uname">${escapeHtml(u.firstname)}</span><span class="urole">${escapeHtml(label(u.role))}</span></span></button>`).join('')||'<span>Aucun compte disponible.</span>';
+}
+function selectUser(id){
+  if(authenticating)return;
+  selectedUserId=id;displayError('');
+  document.querySelectorAll('.user-card').forEach(el=>el.classList.toggle('selected',el.id==='ucard-'+id));
+  $('login-pwd').focus();
+}
 function cancelMemberSetup(){
   if(pendingMemberSetup) transport({cmd:'logout',token:pendingMemberSetup}).catch(()=>{});
   pendingMemberSetup=null;
@@ -4921,20 +4935,19 @@ function finishLogin(res){
 }
 async function doLogin(){
   if(authenticating||pendingMemberSetup||token)return;
-  const firstname=$('login-name').value.trim();
-  if(!firstname)return displayError('Saisis ton prénom.');
+  if(selectedUserId===null)return displayError('Sélectionne ton compte.');
   const password=$('login-pwd').value;
   if(!password)return displayError('Saisis ton code ou ton mot de passe.');
   const gen=sessionGeneration;
   authenticating=true;displayError('');document.querySelector('.btn-login').disabled=true;
   try{
-    const res=await request({cmd:'login',p:{firstname,password}});
+    const res=await request({cmd:'login',p:{id:selectedUserId,password}});
     if(gen!==sessionGeneration)return;
     if(!res.setup)finishLogin(res);
     else{
       $('login-pwd').value='';pendingMemberSetup=res.token;
       $('login-identification').style.display='none';$('login-setup').style.display='';
-      $('setup-firstname').textContent=res.firstname||firstname;
+      $('setup-firstname').textContent=member(res.uid).firstname;
       $('setup-phone').value='';$('setup-phone').focus();
     }
   }catch(e){displayError(e.message)}
@@ -4970,8 +4983,7 @@ function rememberSession(){
 }
 function doLogout(reason='manual'){
   const previous=token;
-  token='';sessionGeneration++;version=-1;
-  $('login-name').value='';
+  token='';sessionGeneration++;version=-1;rosterVersion=-1;selectedUserId=null;
   rememberSession();
   if(previous&&reason!=='removed')transport({cmd:'logout',token:previous}).catch(()=>{});
   closeStreetFlightGame();cancelMemberSetup();clearPrivateViews();
@@ -5128,16 +5140,16 @@ function openPublicPortalSection(targetId) {
 function revealLoginPortal() {
   if (data.currentUser) return;
   document.body.classList.add('login-revealed');
-  displayError('');
+  $('login-user-select').textContent='Chargement des profils…';displayError('');refreshRemoteData(false,true);
   document.getElementById('public-portal')?.setAttribute('aria-hidden', 'true');
   document.getElementById('login-page')?.removeAttribute('aria-hidden');
   window.scrollTo({ top:0, behavior:'auto' });
-  setTimeout(() => document.getElementById('login-name')?.focus(), 180);
+  setTimeout(() => document.getElementById('login-pwd')?.focus(), 180);
 }
 
 function returnToPublicPortal() {
   if (data.currentUser) return;
-  sessionGeneration++;cancelMemberSetup();
+  sessionGeneration++;rosterVersion=-1;cancelMemberSetup();
   document.body.classList.remove('login-revealed');
   document.getElementById('public-portal')?.removeAttribute('aria-hidden');
   document.getElementById('login-page')?.setAttribute('aria-hidden', 'true');
