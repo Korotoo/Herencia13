@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-1g9KAVfTagVDothO932XPerFNiStY7ikxclKL9YKM9s=' https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0; script-src-attr 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src https://kjpeukknffzwkgwdacbu.supabase.co wss://kjpeukknffzwkgwdacbu.supabase.co; base-uri 'none'; object-src 'none'; form-action 'none'; frame-src 'none'; worker-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-fx3r5+fbKyFoFWXBqG8ovfZxJCDd//XSKsLTtT/LnVI=' https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0; script-src-attr 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src https://kjpeukknffzwkgwdacbu.supabase.co wss://kjpeukknffzwkgwdacbu.supabase.co; base-uri 'none'; object-src 'none'; form-action 'none'; frame-src 'none'; worker-src 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="application-name" content="Seven Order">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -4129,12 +4129,23 @@ button:disabled{opacity:.42;cursor:not-allowed!important}
  </div>
 </section>
 <section class="section" id="sec-permissions">
+ <div id="role-delegate-panel" class="so-panel" style="padding:18px;margin-bottom:16px" hidden></div>
+ <div id="role-owner-panel">
  <div class="so-toolbar">
   <div><h2>Rôles et droits</h2><p>Le compte propriétaire garde tous les accès et reste hors de la hiérarchie.</p></div>
   <div class="so-controls">
    <button class="btn btn-ghost" type="button" onclick="$('owner-form').reset();openModal('modal-owner')"><i class="ti ti-key"></i>Mon mot de passe</button>
    <button class="btn btn-primary" type="button" id="role-add" onclick="addRole()"><i class="ti ti-plus"></i>Ajouter un rôle</button>
   </div>
+ </div>
+ <div id="role-grant-panel" class="so-panel" style="padding:18px;margin-bottom:16px" hidden>
+  <h3>Accès délégué</h3>
+  <p>Toi seul peux donner ou retirer cet accès. Ton propre accès reste permanent.</p>
+  <label for="role-delegate-member">Membre</label>
+  <select id="role-delegate-member" class="form-input" onchange="renderGrantPanel()"></select>
+  <p id="role-delegate-status" aria-live="polite"></p>
+  <button id="role-grant" class="btn btn-primary" type="button" onclick="setRoleDeskGrant(true)">Donner accès</button>
+  <button id="role-revoke" class="btn btn-danger" type="button" onclick="setRoleDeskGrant(false)">Retirer l’accès</button>
  </div>
  <div id="role-outdated" class="so-panel" hidden>La mise à jour des rôles nécessite la nouvelle fonction seven-order. Actualise la page après son déploiement.</div>
  <div class="role-layout" id="role-settings">
@@ -4153,6 +4164,7 @@ button:disabled{opacity:.42;cursor:not-allowed!important}
    <div id="role-editor"></div>
    <p class="role-guide">Un responsable peut gérer les membres de son niveau et des niveaux inférieurs s’il possède tous leurs droits. Les actions liées à un accès se désactivent quand tu retires cet accès.</p>
   </div>
+ </div>
  </div>
 </section>
 
@@ -4838,11 +4850,13 @@ function applyState(res){
   const changed=!!data.currentUser&&(data.currentUser.role!==res.state.users.find(u=>sameId(u.id,res.uid))?.role||data.rights.join()!==res.state.rights.join());
   const assignChanged=!!data.currentUser&&data.assign.join()!==res.state.assign.join();
   const previousTarget=member(data.editingUser);
+  const previousRoleDesk=data.roleDeskAccess;
   const oldNames=JSON.stringify(data.labels);
   data={...res.state,editingUser:data.editingUser,editingProduct:data.editingProduct};
   data.currentUser=member(res.uid);version=res.version;
   if(!data.currentUser){doLogout('removed');return}
-  if(changed){
+  if(changed||previousRoleDesk!==data.roleDeskAccess){
+    clearRoleDeskControls();
     clearPrivateViews();
     toast('Tes droits ont été mis à jour.','info');
   }
@@ -4984,6 +4998,7 @@ function rememberSession(){
 function doLogout(reason='manual'){
   const previous=token;
   token='';sessionGeneration++;version=-1;rosterVersion=-1;selectedUserId=null;
+  clearRoleDeskControls();
   rememberSession();
   if(previous&&reason!=='removed')transport({cmd:'logout',token:previous}).catch(()=>{});
   closeStreetFlightGame();cancelMemberSetup();clearPrivateViews();
@@ -5626,7 +5641,7 @@ const canAddCategory=()=>has('cats.create'),canEditCategory=()=>has('cats.edit')
 const canRemove=kind=>has(({location:'places',category:'cats',product:'stock'})[kind]+'.delete');
 const mapping={agenda:'agenda',stock:'stock',mouvements:'moves',cash:'cash',logs:'logs',users:'members',categories:'cats',locations:'places',annuaire:'book',game:'game'};
 function canAccessSection(key){
-  return !!data.currentUser&&(key==='dashboard'||(key==='permissions'?owner():has(mapping[key]+'.view')));
+  return !!data.currentUser&&(key==='dashboard'||(key==='permissions'?(owner()||data.roleDeskAccess==='edit'):has(mapping[key]+'.view')));
 }
 function deny(message='Ton rôle ne permet pas cette action.'){toast(message,'error')}
 function updatePermissionsUI(){
@@ -5702,8 +5717,79 @@ function updateRoleActions(){
   $('role-transfers').hidden=!summary.length;
 }
 function markDirty(){dirty=true;updateRoleActions()}
+let delegateRank=null,delegateGeneration=null,delegateBusy=false;
+function clearRoleDeskControls(){
+  delegateRank=null;delegateGeneration=null;
+  $('role-delegate-panel').replaceChildren();$('role-delegate-panel').hidden=true;
+  $('role-delegate-member').replaceChildren();$('role-delegate-status').textContent='';
+}
+function renderGrantPanel(){
+  const panel=$('role-grant-panel');
+  panel.hidden=!owner()||data.roleDeskAvailable!==true;
+  if(panel.hidden)return;
+  const select=$('role-delegate-member'),old=select.value;
+  const eligible=data.users.filter(u=>!sameId(u.id,ownerId)&&((u.active!==false&&!u.requiresSetup)||u.roleDeskAccess==='edit'));
+  select.replaceChildren(new Option('Choisir un membre',''),...eligible.map(u=>new Option(u.firstname+(u.roleDeskAccess==='edit'?' · accès accordé':''),String(u.id))));
+  if(eligible.some(u=>String(u.id)===old))select.value=old;
+  const chosen=eligible.find(u=>String(u.id)===select.value);
+  $('role-delegate-status').textContent=chosen?(chosen.roleDeskAccess==='edit'?'Ce membre peut consulter et modifier les rôles autorisés.':'Ce membre n’a pas accès à la rubrique.'):'';
+  $('role-grant').disabled=delegateBusy||!chosen||chosen.roleDeskAccess==='edit';
+  $('role-revoke').disabled=delegateBusy||!chosen||chosen.roleDeskAccess!=='edit';
+}
+async function setRoleDeskGrant(grant){
+  if(!owner()||delegateBusy||!$('role-delegate-member').value)return;
+  const id=$('role-delegate-member').value;
+  delegateBusy=true;renderGrantPanel();
+  try{await commit('roleDeskGrant',{id,access:grant?'edit':null},grant?'Accès accordé':'Accès retiré');}
+  finally{delegateBusy=false;renderGrantPanel();}
+}
+function selectDelegatedRank(select){
+  delegateRank=select.value;delegateGeneration=null;renderDelegatedRoles();
+}
+function renderDelegatedRoles(){
+  const box=$('role-delegate-panel'),editable=data.roleDeskEditable||[];
+  if(data.roleDeskAccess!=='edit'||!data.roles){box.hidden=true;box.replaceChildren();return;}
+  box.hidden=false;
+  if(!data.roleOrder.includes(delegateRank))delegateRank=editable[0]||data.roleOrder[0];
+  const stamp=JSON.stringify([data.roleRevision,delegateRank,editable,data.rights]);
+  if(delegateGeneration===stamp&&box.childElementCount)return;
+  delegateGeneration=stamp;
+  const item=data.roles[delegateRank],canEdit=editable.includes(delegateRank);
+  box.innerHTML='<h2>Rôles et droits</h2><p>Tu peux consulter tous les rôles et modifier les rôles autorisés sous le tien. Le propriétaire garde la main sur la hiérarchie et la délégation.</p>'+
+    '<label for="delegate-rank">Rôle</label><select class="form-input" id="delegate-rank" onchange="selectDelegatedRank(this)"></select>'+
+    '<p id="delegate-rank-hint"></p><form id="delegate-role-form" onsubmit="event.preventDefault();saveDelegatedRole()">'+
+    '<label for="delegate-rank-name">Nom du rôle</label><input id="delegate-rank-name" class="form-input" maxlength="32" required>'+
+    '<div class="rights-grid" id="delegate-role-rights"></div><button id="delegate-rank-save" class="btn btn-primary" type="submit">Enregistrer</button></form>';
+  const list=$('delegate-rank');
+  list.replaceChildren(...data.roleOrder.map(id=>new Option(data.roles[id].name,id)));
+  list.value=delegateRank;
+  $('delegate-rank-hint').textContent=canEdit?'Tu peux modifier ce rôle.':'Ce rôle est en lecture seule.';
+  $('delegate-rank-name').value=item?.name||'';
+  $('delegate-rank-name').disabled=!canEdit;
+  $('delegate-rank-save').hidden=!canEdit;
+  for(const [title,area,rows] of areas){
+    const group=document.createElement('fieldset'),heading=document.createElement('legend');
+    group.className='perm-area';heading.textContent=title;group.append(heading);
+    for(const [key,name] of rows){
+      const label=document.createElement('label'),span=document.createElement('span'),input=document.createElement('input');
+      input.type='checkbox';input.className='so-switch';input.value=area+'.'+key;input.checked=item?.rights.includes(input.value)||false;
+      input.disabled=!canEdit||!data.rights.includes(input.value);span.textContent=name;label.append(span,input);group.append(label);
+    }
+    $('delegate-role-rights').append(group);
+  }
+}
+async function saveDelegatedRole(){
+  if(delegateBusy||data.roleDeskAccess!=='edit'||!(data.roleDeskEditable||[]).includes(delegateRank))return;
+  const rights=[...$('delegate-role-rights').querySelectorAll('input:checked')].map(i=>i.value);
+  delegateBusy=true;$('delegate-rank-save').disabled=true;
+  try{await commit('roleDeskEdit',{role:delegateRank,generation:data.roleRevision,name:$('delegate-rank-name').value,rights},'Rôle mis à jour');}
+  finally{delegateBusy=false;const save=$('delegate-rank-save');if(save)save.disabled=false;}
+}
 function renderRoles(rebuild=false){
-  if(!owner())return;
+  $('role-owner-panel').hidden=!owner();
+  if(!owner()){renderDelegatedRoles();return;}
+  $('role-delegate-panel').hidden=true;
+  renderGrantPanel();
   const supported=Array.isArray(data.roleOrder);
   $('role-settings').hidden=!supported;$('role-outdated').hidden=supported;
   $('role-add').disabled=!supported||roleSaving;
